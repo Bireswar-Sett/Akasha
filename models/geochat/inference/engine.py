@@ -6,13 +6,9 @@ import torch
 from PIL import Image
 from transformers import BitsAndBytesConfig
 
-from models.geochat.src.configuration_geochat import GeoChatConfig
-from models.geochat.src.modeling_geochat import (
-    GeoChatLlamaForCausalLM,
-)
-from models.geochat.src.processing_geochat import (
-    GeoChatProcessor,
-)
+from geochat.src.configuration_geochat import GeoChatConfig
+from geochat.src.modeling_geochat import GeoChatLlamaForCausalLM
+from geochat.src.processing_geochat import GeoChatProcessor
 
 
 MODEL_ID = "MBZUAI/geochat-7B"

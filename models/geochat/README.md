@@ -1,46 +1,32 @@
 ---
-title: Akasha GeoChat
-colorFrom: blue
-colorTo: purple
-sdk: docker
-app_port: 7860
+title: GeoChat
+emoji: 🔥
+colorFrom: pink
+colorTo: blue
+sdk: gradio
+sdk_version: 6.26.0
+python_version: '3.12'
+app_file: app.py
+pinned: false
+license: gpl-3.0
+short_description: Geochat inferencing for stattelite data
 ---
 
-# GeoChat Specialist
+Check out the configuration reference at https://huggingface.co/docs/hub/spaces-config-reference
 
-GeoChat is a one-image remote-sensing specialist called by the Qwen
-orchestrator. The model and processor remain unchanged; Qwen supplies the
-task-specific prompt and performs final evidence synthesis.
+## Image inputs
 
-## Service contract
+The Gradio image input uses a filepath-based upload so TIFF and GeoTIFF files
+bypass Gradio's generic PIL preprocessing. Rasterio converts supported
+scientific rasters into a PIL RGB visualization before the existing GeoChat
+processor and model run.
 
-The Qwen-compatible Gradio endpoint at the Space root is:
+PNG and JPEG inputs are decoded as RGB with Pillow. Multiband GeoTIFFs must
+have three bands or explicit RGB color interpretation; ambiguous band layouts
+are rejected instead of being mapped silently.
 
-```text
-/geochat
-```
-
-It accepts one image, one specialist prompt, and an internal generation limit:
-
-```text
-image: uploaded PNG, JPEG, TIFF, or GeoTIFF file/path
-prompt: task-specific specialist instruction
-max_new_tokens: 1..512
-```
-
-### Raster input
-
-The `/geochat` Gradio input is a filepath-based file upload, so scientific
-TIFF/GeoTIFF files bypass Gradio's generic PIL image preprocessing. Rasterio
-reads TIFF/GeoTIFF data and converts supported RGB or grayscale rasters into a
-PIL RGB visualization before the existing GeoChat processor and model run.
-Ambiguous multispectral rasters without an explicit RGB mapping are rejected
-instead of being silently assigned scientifically incorrect bands.
-
-Standard PNG/JPEG files are decoded as RGB with Pillow after upload.
-
-The dedicated `/http/geochat/sar` route accepts one VV TIFF and one VH TIFF.
-Rasterio reads both arrays and creates the visual representation:
+SAR observations use two files, `VV.tiff` and `VH.tiff`. Rasterio reads both
+arrays and creates the visual representation:
 
 ```text
 R = normalized(VV)
@@ -48,23 +34,6 @@ G = normalized(VH)
 B = normalized((VV + VH) / 2)
 ```
 
-Percentile normalization is used for visualization; the pseudo-RGB image is
-not the authoritative scientific raster. The GeoChat model and ZeroGPU
-inference path remain unchanged.
-
-The endpoint returns JSON containing `status`, `tool`, `response`, `answer`,
-`evidence`, `model`, and `modality`. Text returned by the model is preserved as
-observation evidence; confidence and spatial outputs remain empty unless the
-model actually produces them.
-
-Bounding boxes are handled through the Qwen-generated prompt, for example:
-
-```text
-Analyze only the supplied region {20,30,70,80|15}.
-```
-
-GeoChat does not parse, invent, or modify bbox geometry and does not access
-Firebase. Multiple image comparisons use multiple independent one-image calls.
-
-The existing HTTP compatibility routes `/http/geochat`, `/http/geochat/sar`,
-and `/health` remain available. The model is loaded once at service startup.
+Percentile normalization is for visualization only; the pseudo-RGB is not the
+authoritative scientific raster. The GeoChat model and GPU inference path are
+unchanged.

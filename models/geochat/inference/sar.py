@@ -1,9 +1,6 @@
 from __future__ import annotations
 
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from urllib.parse import urlparse
-from urllib.request import Request, urlopen
 
 import numpy as np
 import rasterio
@@ -70,7 +67,6 @@ def _normalize(
 
 
 def _rgb_band_indexes(src: rasterio.io.DatasetReader) -> tuple[int, int, int]:
-    """Return explicit RGB band indexes or reject ambiguous multispectral data."""
     if src.count == 1:
         return 1, 1, 1
 
@@ -82,13 +78,9 @@ def _rgb_band_indexes(src: rasterio.io.DatasetReader) -> tuple[int, int, int]:
     }
     if all(value is not None for value in named.values()):
         return named["red"], named["green"], named["blue"]
-
     if src.count == 3:
         return 1, 2, 3
-
-    raise ValueError(
-        "The GeoTIFF has multiple bands but no explicit RGB band mapping."
-    )
+    raise ValueError("The GeoTIFF has multiple bands but no explicit RGB band mapping.")
 
 
 def raster_to_rgb(path: str | Path) -> Image.Image:
@@ -99,8 +91,8 @@ def raster_to_rgb(path: str | Path) -> Image.Image:
 
     try:
         with rasterio.open(path) as src:
-            red_index, green_index, blue_index = _rgb_band_indexes(src)
-            bands = [src.read(index).astype(np.float32) for index in (red_index, green_index, blue_index)]
+            indexes = _rgb_band_indexes(src)
+            bands = [src.read(index).astype(np.float32) for index in indexes]
     except rasterio.errors.RasterioError as exc:
         raise ValueError("Unable to decode the supplied GeoTIFF.") from exc
 
@@ -112,28 +104,15 @@ def raster_to_rgb(path: str | Path) -> Image.Image:
 
 
 def load_image_input(image: Image.Image | str | Path) -> Image.Image:
-    """Normalize a PIL image or uploaded path without sending TIFF through Pillow."""
+    """Normalize a PIL image or uploaded path before GeoChat inference."""
     if isinstance(image, Image.Image):
         return image.convert("RGB")
 
-    source = str(image)
-    if source.startswith("https://"):
-        parsed = urlparse(source)
-        suffix = Path(parsed.path).suffix.lower()
-        if suffix not in IMAGE_SUFFIXES:
-            raise ValueError("Unsupported image file type.")
-        with TemporaryDirectory(prefix="geochat_download_") as directory:
-            path = Path(directory) / f"input{suffix}"
-            request = Request(source, headers={"User-Agent": "GeoChat"})
-            with urlopen(request, timeout=180) as response, path.open("wb") as destination:
-                destination.write(response.read())
-            return load_image_input(path)
-
-    path = Path(source)
-    if path.suffix.lower() not in IMAGE_SUFFIXES:
-        raise ValueError("Unsupported image file type.")
+    path = Path(image)
     if path.suffix.lower() in RASTER_SUFFIXES:
         return raster_to_rgb(path)
+    if path.suffix.lower() not in IMAGE_SUFFIXES:
+        raise ValueError("Unsupported image file type.")
 
     try:
         with Image.open(path) as loaded:
