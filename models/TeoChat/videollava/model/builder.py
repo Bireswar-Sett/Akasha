@@ -35,15 +35,9 @@ def resolve_quantization(load_8bit=False, load_4bit=False, quantization=None):
     return {"none": (False, False), "8bit": (True, False), "4bit": (False, True)}[mode]
 
 
-def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, load_4bit=False, device_map="auto", device="cuda", quantization=None, **kwargs):
+def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, load_4bit=False, quantization=None, device_map="auto", device="cuda", disable_video_tower=False, **kwargs):
     load_8bit, load_4bit = resolve_quantization(load_8bit, load_4bit, quantization)
     kwargs = {"device_map": device_map, **kwargs}
-
-    if not load_8bit and not load_4bit:
-        kwargs.pop("load_in_8bit", None)
-        kwargs.pop("load_in_4bit", None)
-        kwargs.pop("quantization_config", None)
-        kwargs["torch_dtype"] = torch.float16
 
     if device != "cuda":
         kwargs['device_map'] = {"": device}
@@ -109,26 +103,28 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
             # Note: This was originally before the top-level if block (line 32), but this leads to incorrect casting
             # when using 8bit or 4bit quantization when loading LoRA weights.
             # This code is correct when loading non-LoRA (merged) weights.
-            if load_8bit:
-                kwargs['load_in_8bit'] = True
-            elif load_4bit:
-                from transformers import BitsAndBytesConfig
-                kwargs['load_in_4bit'] = True
-                kwargs['quantization_config'] = BitsAndBytesConfig(
-                    load_in_4bit=True,
-                    bnb_4bit_compute_dtype=torch.float16,
-                    bnb_4bit_use_double_quant=True,
-                    bnb_4bit_quant_type='nf4'
+            config = AutoConfig.from_pretrained(model_path)
+            if disable_video_tower:
+                # Temporal TEOChat inference passes frames as individual images.
+                # Skip construction of the legacy LanguageBind video tower.
+                config.mm_video_tower = None
+            if load_8bit or load_4bit:
+                raise ValueError(
+                    "This ZeroGPU deployment uses FP16 weights. "
+                    "8-bit/4-bit bitsandbytes loading is intentionally disabled."
                 )
-            else:
-                kwargs['torch_dtype'] = torch.float16
+            kwargs['torch_dtype'] = torch.float16
 
             if 'mpt' in model_name.lower():
-                tokenizer = AutoTokenizer.from_pretrained(model_path, use_fast=True)
-                model = LlavaMPTForCausalLM.from_pretrained(model_path, low_cpu_mem_usage=True, **kwargs)
+                raise ValueError("MPT checkpoints are not supported by the TEOChat Space.")
             else:
                 tokenizer = AutoTokenizer.from_pretrained(model_path, use_fast=False)
-                model = LlavaLlamaForCausalLM.from_pretrained(model_path, low_cpu_mem_usage=True, **kwargs)
+                model = LlavaLlamaForCausalLM.from_pretrained(
+                    model_path,
+                    config=config,
+                    low_cpu_mem_usage=True,
+                    **kwargs,
+                )
     else:
         # Load language model
         if model_base is not None:
@@ -173,13 +169,6 @@ def load_pretrained_model(model_path, model_base, model_name, load_8bit=False, l
             image_processor = image_tower.image_processor
             processor['image'] = image_processor
 
-        if model.config.mm_video_tower is not None:
-            video_tower = model.get_video_tower()
-            if not video_tower.is_loaded:
-                video_tower.load_model()
-            video_tower.to(device=device, dtype=torch.float16)
-            video_processor = video_tower.video_processor
-            processor['video'] = video_processor
     # ==========================================================================================================
 
     if hasattr(model.config, "max_sequence_length"):

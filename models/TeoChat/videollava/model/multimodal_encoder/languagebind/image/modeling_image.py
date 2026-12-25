@@ -8,8 +8,45 @@ from torch import nn
 from torch.nn import functional as F
 from transformers import PreTrainedModel, add_start_docstrings
 from transformers.modeling_outputs import BaseModelOutput, BaseModelOutputWithPooling
-from transformers.models.clip.modeling_clip import CLIPMLP, CLIPAttention, CLIPTextEmbeddings, CLIPVisionEmbeddings, \
-    CLIPVisionModelWithProjection, CLIPTextModelWithProjection, _expand_mask, CLIPOutput, clip_loss
+from transformers.models.clip import modeling_clip as _clip
+
+CLIPMLP = _clip.CLIPMLP
+CLIPAttention = _clip.CLIPAttention
+CLIPTextEmbeddings = _clip.CLIPTextEmbeddings
+CLIPVisionEmbeddings = _clip.CLIPVisionEmbeddings
+CLIPVisionModelWithProjection = _clip.CLIPVisionModelWithProjection
+CLIPTextModelWithProjection = _clip.CLIPTextModelWithProjection
+CLIPOutput = _clip.CLIPOutput
+
+# TEOChat's bundled LanguageBind code was written against an older
+# Transformers CLIP implementation. Keep these small helpers local so the
+# Space does not depend on private symbols moving around inside Transformers.
+try:
+    clip_loss = _clip.clip_loss
+except AttributeError:
+    def _contrastive_loss(logits: torch.Tensor) -> torch.Tensor:
+        labels = torch.arange(len(logits), device=logits.device)
+        return F.cross_entropy(logits, labels)
+
+    def clip_loss(similarity: torch.Tensor) -> torch.Tensor:
+        caption_loss = _contrastive_loss(similarity)
+        image_loss = _contrastive_loss(similarity.t())
+        return (caption_loss + image_loss) / 2.0
+
+try:
+    _expand_mask = _clip._expand_mask
+except AttributeError:
+    def _expand_mask(mask, dtype, tgt_len=None):
+        bsz, src_len = mask.size()
+        tgt_len = tgt_len if tgt_len is not None else src_len
+        expanded_mask = mask[:, None, None, :].expand(
+            bsz, 1, tgt_len, src_len
+        ).to(dtype)
+        inverted_mask = 1.0 - expanded_mask
+        return inverted_mask.masked_fill(
+            inverted_mask.to(torch.bool),
+            torch.finfo(dtype).min,
+        )
 from transformers.utils import add_start_docstrings_to_model_forward, replace_return_docstrings
 
 from .configuration_image import LanguageBindImageConfig, CLIPVisionConfig, CLIPTextConfig

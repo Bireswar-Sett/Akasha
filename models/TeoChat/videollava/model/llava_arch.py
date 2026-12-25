@@ -18,7 +18,7 @@ from abc import ABC, abstractmethod
 import torch
 import torch.nn as nn
 
-from .multimodal_encoder.builder import build_image_tower, build_video_tower
+from .multimodal_encoder.builder import build_image_tower
 from .multimodal_projector.builder import build_vision_projector
 
 from videollava.constants import IGNORE_INDEX, IMAGE_TOKEN_INDEX, DEFAULT_IMAGE_PATCH_TOKEN, DEFAULT_IM_START_TOKEN, DEFAULT_IM_END_TOKEN
@@ -31,8 +31,6 @@ class LlavaMetaModel:
 
         if getattr(config, "mm_image_tower", None) is not None:
             self.image_tower = build_image_tower(config, delay_load=True)
-        if getattr(config, "mm_video_tower", None) is not None:
-            self.video_tower = build_video_tower(config, delay_load=True)
         if getattr(config, "mm_image_tower", None) is not None or getattr(config, "mm_video_tower", None) is not None:
             self.mm_projector = build_vision_projector(config)
 
@@ -76,24 +74,7 @@ class LlavaMetaModel:
                     image_tower = self.image_tower
                 image_tower.load_model()
 
-        self.config.mm_video_tower = video_tower
-        if video_tower is not None:
-            if self.get_video_tower() is None:
-                video_tower = build_video_tower(model_args)
-
-                if fsdp is not None and len(fsdp) > 0:
-                    self.video_tower = [video_tower]
-                else:
-                    self.video_tower = video_tower
-            else:
-                if fsdp is not None and len(fsdp) > 0:
-                    video_tower = self.video_tower[0]
-                else:
-                    video_tower = self.video_tower
-                video_tower.load_model()
-
-        # ==========================================================================
-
+        self.config.mm_video_tower = None
         self.config.use_mm_proj = True
         self.config.mm_projector_type = getattr(model_args, 'mm_projector_type', 'linear')
         self.config.mm_vision_select_layer = mm_vision_select_layer
@@ -153,7 +134,12 @@ class LlavaMetaForCausalLM(ABC):
         video_tower = self.get_video_tower()
         if (image_tower is None and video_tower is None) or images is None or input_ids.shape[1] == 1:
             if past_key_values is not None and (image_tower is not None or video_tower is not None) and images is not None and input_ids.shape[1] == 1:
-                target_shape = past_key_values[-1][-1].shape[-2] + 1
+                if hasattr(past_key_values, "get_seq_length"):
+                    target_shape = past_key_values.get_seq_length() + 1
+                elif isinstance(past_key_values, (list, tuple)) and len(past_key_values) > 0:
+                    target_shape = past_key_values[-1][-1].shape[-2] + 1
+                else:
+                    target_shape = attention_mask.shape[1] + 1
                 attention_mask = torch.cat((attention_mask, torch.ones(
                     (attention_mask.shape[0], target_shape - attention_mask.shape[1]),
                     dtype=attention_mask.dtype,

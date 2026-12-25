@@ -86,15 +86,23 @@ class KeywordsStoppingCriteria(StoppingCriteria):
         self.start_len = input_ids.shape[1]
 
     def call_for_batch(self, output_ids: torch.LongTensor, scores: torch.FloatTensor, **kwargs) -> bool:
-        offset = min(output_ids.shape[1] - self.start_len, self.max_keyword_len)
         self.keyword_ids = [keyword_id.to(output_ids.device) for keyword_id in self.keyword_ids]
         for keyword_id in self.keyword_ids:
-            if (output_ids[0, -keyword_id.shape[0]:] == keyword_id).all():
-                return True
-        outputs = self.tokenizer.batch_decode(output_ids[:, -offset:], skip_special_tokens=True)[0]
-        for keyword in self.keywords:
-            if keyword in outputs:
-                return True
+            if output_ids.shape[1] >= keyword_id.shape[0]:
+                if (output_ids[0, -keyword_id.shape[0]:] == keyword_id).all():
+                    return True
+
+        if output_ids.shape[1] >= self.start_len:
+            gen_len = output_ids.shape[1] - self.start_len
+        else:
+            gen_len = output_ids.shape[1]
+
+        offset = min(gen_len, self.max_keyword_len)
+        if offset > 0:
+            outputs = self.tokenizer.batch_decode(output_ids[:, -offset:], skip_special_tokens=True)[0]
+            for keyword in self.keywords:
+                if keyword in outputs:
+                    return True
         return False
 
     def __call__(self, output_ids: torch.LongTensor, scores: torch.FloatTensor, **kwargs) -> bool:

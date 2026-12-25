@@ -77,7 +77,13 @@ def run_inference_single(
         )
 
     # removes the end sentence token "</s>" from the output
-    outputs = tokenizer.decode(output_ids[0, input_ids.shape[1]:]).replace('</s>', '').strip()
+    if output_ids.shape[1] > input_ids.shape[1] and torch.equal(output_ids[:, :input_ids.shape[1]], input_ids):
+        output_tokens = output_ids[0, input_ids.shape[1]:]
+    else:
+        output_tokens = output_ids[0]
+        if len(output_tokens) > 0 and output_tokens[0] == tokenizer.bos_token_id:
+            output_tokens = output_tokens[1:]
+    outputs = tokenizer.decode(output_tokens, skip_special_tokens=True).replace('</s>', '').strip()
 
     return outputs
 

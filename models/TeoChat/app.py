@@ -1,23 +1,31 @@
 from __future__ import annotations
 
+from functools import lru_cache
 from pathlib import Path
 
 import gradio as gr
+import spaces
 
 from response_adapter import normalize_response
 from service_contract import require_temporal_pair
 from teochat_engine import TEOChatEngine
 
 
-engine = TEOChatEngine(
-    model_path="jirvin16/TEOChat",
-    device="cuda",
-    load_8bit=False,
-    load_4bit=False,
-    quantization=None,
-)
+@lru_cache(maxsize=1)
+def get_engine() -> TEOChatEngine:
+    """Load the model only while a ZeroGPU allocation is active."""
+    return TEOChatEngine(
+        model_path="jirvin16/TEOChat",
+        device="cuda",
+        load_8bit=False,
+        load_4bit=False,
+        # ZeroGPU provides FP16 weights.  Do not allow a stale Space
+        # environment variable to switch this deployment to bitsandbytes.
+        quantization="none",
+    )
 
 
+@spaces.GPU(duration=120)
 def analyze_specialist(
     image_t1: str | None,
     image_t2: str | None,
@@ -31,7 +39,7 @@ def analyze_specialist(
     if not prompt or not prompt.strip():
         raise gr.Error("Specialist prompt cannot be empty.")
     try:
-        response = engine.analyze(
+        response = get_engine().analyze(
             image_paths=[str(Path(path)) for path in temporal_pair],
             instruction=prompt.strip(),
             max_new_tokens=int(max_new_tokens),
@@ -40,7 +48,7 @@ def analyze_specialist(
     except ValueError as exc:
         raise gr.Error(str(exc)) from exc
     except Exception as exc:
-        raise gr.Error("TEOChat inference failed.") from exc
+        raise gr.Error(f"TEOChat inference failed: {exc}") from exc
 
 
 demo = gr.Interface(
@@ -58,4 +66,4 @@ demo = gr.Interface(
 
 
 if __name__ == "__main__":
-    demo.launch(server_name="0.0.0.0", server_port=7860)
+    demo.launch(server_name="0.0.0.0", server_port=7860, ssr_mode=False)
