@@ -293,6 +293,9 @@ class TaskPlanner:
         if count != 2:
             return None
 
+        # --------------------------------------------------------------
+        # Explicit configuration supplied upstream.
+        # --------------------------------------------------------------
         explicit = request.metadata.get("input_configuration")
 
         aliases = {
@@ -309,22 +312,64 @@ class TaskPlanner:
         if isinstance(explicit, str) and explicit in aliases:
             return aliases[explicit]
 
+        # --------------------------------------------------------------
+        # First trust the normalized backend relationship.
+        #
+        # The backend manifest is authoritative. Do not require optional
+        # spatial metadata when the relationship itself is temporal.
+        # --------------------------------------------------------------
+        relationship = request.manifest.relationship
+        relationship_kind = relationship.kind
+
+        if relationship_kind is not None:
+            relationship_value = relationship_kind.value
+
+            if relationship_value == "cross_modal":
+                modalities = {
+                    observation.modality.value
+                    if hasattr(observation.modality, "value")
+                    else str(observation.modality)
+                    for observation in observations
+                }
+
+                if modalities in (
+                    {"optical", "sar"},
+                    {"multispectral", "sar"},
+                ):
+                    return InputConfiguration.OPTICAL_SAR
+
+            if relationship_value in {
+                "temporal",
+                "temporal_sequence",
+                "heterogeneous_temporal",
+            }:
+                if all(
+                    observation.acquisition_time
+                    for observation in observations
+                ):
+                    return InputConfiguration.BI_TEMPORAL
+
+        # --------------------------------------------------------------
+        # Explicit modality fallback.
+        # --------------------------------------------------------------
         modalities = {
-            observation.modality
+            observation.modality.value
+            if hasattr(observation.modality, "value")
+            else str(observation.modality)
             for observation in observations
         }
 
-        # Cross-modal optical + SAR.
+        # Optical + SAR.
         if modalities in (
             {"optical", "sar"},
             {"multispectral", "sar"},
         ):
             return InputConfiguration.OPTICAL_SAR
 
-        # SAR + SAR is its own configuration because two SAR observations
-        # contain VV/VH pairs internally.
+        # SAR + SAR.
         if all(
             observation.modality == "sar"
+            or getattr(observation.modality, "value", None) == "sar"
             for observation in observations
         ):
             if all(
@@ -335,26 +380,21 @@ class TaskPlanner:
 
             return None
 
-        # Remaining two-image configuration is temporal only when the
-        # relationship metadata confirms correspondence.
-        pair_metadata = request.metadata.get("pair_metadata")
-        if not isinstance(pair_metadata, dict):
-            pair_metadata = {}
-
-        spatially_corresponding = pair_metadata.get(
-            "spatially_corresponding"
-        )
-
-        if spatially_corresponding is None:
-            spatially_corresponding = (
-                request.manifest.relationship.spatially_corresponding
-            )
-
-        if (
-            all(observation.acquisition_time for observation in observations)
-            and spatially_corresponding is True
+        # Optical + optical or multispectral + multispectral temporal pair.
+        if all(
+            observation.modality in {
+                "optical",
+                "multispectral",
+            }
+            or getattr(observation.modality, "value", None)
+            in {"optical", "multispectral"}
+            for observation in observations
         ):
-            return InputConfiguration.BI_TEMPORAL
+            if all(
+                observation.acquisition_time
+                for observation in observations
+            ):
+                return InputConfiguration.BI_TEMPORAL
 
         return None
 

@@ -516,11 +516,6 @@ class InputManifest(BaseModel):
                     "and one SAR observation"
                 )
 
-            if self.relationship.co_registered is not True:
-                raise ValueError(
-                    "cross-modal relationship requires co_registered=true"
-                )
-
         elif relation == RelationshipType.TEMPORAL:
             if len(self.observations) != 2:
                 raise ValueError(
