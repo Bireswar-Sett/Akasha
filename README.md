@@ -197,7 +197,7 @@ The production architecture uses:
 - **Image storage:** Amazon S3
 - **Inference:** independently hosted Hugging Face Spaces
 
-A reproducible guide for hosting the controller, specialist models, frontend, and backend is in **[docs/HOSTING.md](docs/HOSTING.md)**.
+Deployment guides: **[Hugging Face model hosting with Gradio](docs/HUGGINGFACE_SPACES.md)** and **[full AWS application hosting](docs/HOSTING.md)**.
 
 GPU model hosting, AWS compute, storage, requests, and data transfer may incur charges. This repository does not include free compute or a running hosted instance.
 
