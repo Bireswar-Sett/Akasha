@@ -22,7 +22,7 @@ The frontend communicates with FastAPI. Cognito issues identity tokens; the API 
 
 ## 2. Host the model services
 
-Create separate Hugging Face Spaces for the controller and each specialist. Keeping them separate lets you select different hardware and update a specialist without rebuilding the web application.
+Follow the detailed step-by-step guide in **[HUGGINGFACE_SPACES.md](HUGGINGFACE_SPACES.md)**. It covers creating Gradio Spaces, uploading each model's source, Python/CUDA dependencies, secrets, GPU/ZeroGPU selection, testing generated Gradio APIs, and wiring the services together. The following sections provide a quick configuration summary.
 
 ### 2.1 Qwen controller Space
 
