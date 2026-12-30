@@ -1,49 +1,86 @@
-# Hosting AKASHA Models on Hugging Face Spaces
+# Hosting AKASHA Models on Hugging Face ZeroGPU Spaces
 
-This guide explains how to deploy the AKASHA model services as independent Gradio Spaces, install their dependencies, configure secrets and hardware, test their APIs, and connect them to the controller.
+This guide covers ZeroGPU deployment of the AKASHA Qwen controller, GeoChat, and TEOChat as Gradio Spaces. M²CD is intentionally excluded.
 
-> **Cost note:** CPU Basic can build and serve lightweight apps, but it is not a practical inference target for these large vision-language models. ZeroGPU is available to eligible accounts with quotas and compatibility constraints. Dedicated GPU hardware is billed. Check current Spaces pricing before enabling paid hardware. A sleeping Space is not a reliable always-on production endpoint.
+> ZeroGPU is shared, quota-based inference, not a free always-on GPU server. Requests may queue, model startup can be cold, and daily GPU quotas apply. It is suitable for demos and experimentation, not a production SLA.
 
-## 1. Model services and deployment readiness
+## 1. ZeroGPU at a glance
 
-| Service | Purpose | Source | Current state |
-|---|---|---|---|
-| Qwen controller | Plans tasks, selects tools, synthesizes evidence | agent/ | Gradio entry point included |
-| GeoChat | Single-image remote-sensing question answering | models/geochat/ | Gradio entry point included |
-| TEOChat | Temporal reasoning over optical T1/T2 image pairs | models/TeoChat/ | Gradio entry point included; intended for ZeroGPU |
-| M²CD | Optical/SAR change detection | models/m2cd/ | Controller adapter exists, but standalone Gradio app is missing |
+ZeroGPU dynamically allocates GPU resources while a decorated Gradio function runs. Current Hugging Face documentation lists:
 
-The intended call path is:
+| Allocation | VRAM | Quota multiplier |
+|---|---:|---:|
+| \`large\` (default) | 48 GB | 1× |
+| \`xlarge\` | 96 GB | 2× |
 
-~~~mermaid
-flowchart TD
-    UI[React frontend] --> API[FastAPI backend]
-    API --> S3[(Private S3)]
-    API --> Q[Qwen controller Space]
-    Q --> G[GeoChat Space]
-    Q --> T[TEOChat Space]
-    Q --> M[M²CD Space]
-    G --> Q
-    T --> Q
-    M --> Q
-    Q --> API
-    API --> UI
+The current documentation lists indicative daily quotas of 5 minutes for Free accounts, 40 minutes for PRO and Team, and 60 minutes for Enterprise. It also lists up to two hosted ZeroGPU Spaces for eligible free personal accounts and up to ten for PRO personal accounts. Eligibility and limits can change; verify the live page before planning your deployment.
+
+ZeroGPU currently requires the Gradio SDK. Python and PyTorch versions must be selected from its live compatibility list. The default \`large\` allocation should be your starting point; \`xlarge\` costs twice the quota and may queue longer.
+
+Official documentation: https://huggingface.co/docs/hub/spaces-zerogpu
+
+## 2. How ZeroGPU model loading works
+
+The important rule: **load models at module scope, move them to logical \`"cuda"\` during Space startup, and decorate the Gradio event handler with \`@spaces.GPU\`. Do not lazy-load models inside the decorated function.**
+
+ZeroGPU provides a CUDA emulation layer during startup. This allows model placement to be prepared before a physical GPU is allocated. When the decorated function is called, the real GPU is attached for that request and released afterward.
+
+Correct general pattern:
+
+~~~python
+import gradio as gr
+import spaces
+import torch
+from transformers import AutoModelForCausalLM, AutoTokenizer
+
+MODEL_ID = "your-org/your-model"
+
+# Load at module scope. Use the logical CUDA device.
+tokenizer = AutoTokenizer.from_pretrained(MODEL_ID)
+model = AutoModelForCausalLM.from_pretrained(
+    MODEL_ID,
+    torch_dtype=torch.float16,
+).to("cuda")
+model.eval()
+
+@spaces.GPU(duration=45)
+@torch.inference_mode()
+def predict(prompt: str) -> str:
+    inputs = tokenizer(prompt, return_tensors="pt").to("cuda")
+    output = model.generate(**inputs, max_new_tokens=128)
+    return tokenizer.decode(output[0], skip_special_tokens=True)
+
+gr.Interface(
+    fn=predict,
+    inputs=gr.Textbox(label="Prompt"),
+    outputs=gr.Textbox(label="Response"),
+).launch()
 ~~~
 
-The backend authenticates users, checks S3 object ownership, and creates short-lived image URLs. The controller uses its Hugging Face token to call specialist Spaces. Never put a Hugging Face token in a Vite frontend variable.
+This is a template, not a replacement for the custom AKASHA model loaders.
 
-## 2. Prerequisites
+Important rules:
+- Import \`spaces\` before model initialization.
+- Decorate the exact function registered with Gradio, not merely an internal helper.
+- Use logical \`"cuda"\`, not numeric device IDs such as \`0\`, \`torch.cuda.set_device(0)\`, or \`device_map={"": 0}\`. The documented bitsandbytes path is a special case and supports ZeroGPU-aware quantization placement.
+- Avoid lazy-loading patterns such as \`get_model()\`, \`@lru_cache\` around model construction, or \`if model is None\` inside the GPU function. They move model download and loading into the user's metered request.
+- \`@spaces.GPU\` defaults to a 60-second reservation. Set a realistic duration based on measured worst-case inference time.
+- A request can be rejected when its declared duration exceeds the user's remaining quota, even if the actual inference would have finished sooner.
+- \`torch.compile\` is not supported on ZeroGPU. PyTorch ahead-of-time compilation is a separate option on supported versions.
+- \`@spaces.GPU\` is a no-op outside ZeroGPU, so it can remain in code used on ordinary local CUDA machines.
+
+For variable-length jobs, the decorator supports a duration callable that receives the decorated function's inputs and returns a reservation in seconds.
+
+## 3. Prerequisites
 
 You need:
-- A Hugging Face account.
+- A Hugging Face account eligible to host ZeroGPU Spaces.
 - Git and Git LFS.
-- Python compatible with each Space's declared version.
-- A Hugging Face token for private Space calls and any gated model repositories.
-- Access accepted for gated upstream model repositories.
-- Suitable GPU hardware or eligible ZeroGPU quota.
-- Enough disk for model caches and temporary image uploads.
+- Python versions supported by ZeroGPU and the model dependencies.
+- Access to upstream model repositories, including acceptance of gated-model terms.
+- A Hugging Face token only where private Space calls or gated model downloads require it.
 
-Install the Hub CLI and authenticate:
+Install the Hub client and authenticate:
 
 ~~~bash
 python -m pip install -U huggingface_hub
@@ -52,25 +89,23 @@ hf auth whoami
 git lfs install
 ~~~
 
-Create tokens at https://huggingface.co/settings/tokens. Use fine-grained permissions and never commit tokens to source code.
+Create a fine-grained token at https://huggingface.co/settings/tokens. Never commit it.
 
-## 3. Create a Gradio Space
+## 4. Create a ZeroGPU Gradio Space
 
-### Website method
+For each model:
 
 1. Open https://huggingface.co/new-space.
-2. Choose a unique name, for example akasha-qwen-controller, akasha-geochat, or akasha-teochat.
-3. Select Gradio as the SDK.
-4. Choose the Python version specified in the model directory's README front matter.
-5. Choose Public or Private visibility. Public exposes source and app; Private restricts access. Protected visibility depends on the plan.
-6. Create the Space.
-7. Open Space Settings to configure secrets and hardware.
+2. Choose a name: \`akasha-qwen-controller\`, \`akasha-geochat\`, or \`akasha-teochat\`.
+3. Select **Gradio** as the SDK. ZeroGPU is not a generic Docker or arbitrary-SDK GPU host.
+4. Select **ZeroGPU** as the hardware. If it is missing, check account eligibility and plan requirements.
+5. Choose a Python version from the current ZeroGPU compatibility list that also works with the model's dependencies. The repository metadata currently declares Python 3.12 for the controller, Python 3.12 for GeoChat, and Python 3.10 for TEOChat; verify these against the live compatibility list.
+6. Choose Public or Private visibility.
+7. Create the Space.
 
-A Space is a Git repository. Each pushed commit automatically rebuilds and restarts the app.
+A Space is a Git repository. Pushing commits triggers rebuilds. The GPU is not permanently allocated just because the Space is running.
 
-### CLI method
-
-Check hf repos create --help because CLI options can evolve. A basic example:
+The Hub CLI is another option. Check \`hf repos create --help\` because flags can evolve:
 
 ~~~bash
 hf repos create YOUR_USERNAME/akasha-geochat \
@@ -80,263 +115,187 @@ hf repos create YOUR_USERNAME/akasha-geochat \
   --exist-ok
 ~~~
 
-Choose GPU hardware in Space Settings after creation. Do not assume the default CPU hardware can load a large model.
+Then select ZeroGPU in Space Settings → Hardware if it was not selected during creation.
 
-## 4. Upload the app source
+## 5. Upload the model source
 
-Each Space repository should contain only the app entry point, its model code/package, and its own dependency file. Do not copy the whole AKASHA monorepo into every Space.
+Each Space repository should contain only its app, model code/package, README metadata, and requirements file. Do not copy the entire AKASHA monorepo into every Space.
 
-Example for GeoChat:
+### GeoChat
 
 ~~~bash
 git clone https://huggingface.co/spaces/YOUR_USERNAME/akasha-geochat
 cd akasha-geochat
 
-# Copy the contents of AKASHA/models/geochat/ into this directory.
-# Preserve the geochat/ package directory.
+# Copy the contents of AKASHA/models/geochat/ into this Space root.
 cp -r /path/to/Akasha/models/geochat/. .
 
-git status
 git add .
-git commit -m "Deploy AKASHA GeoChat Gradio app"
+git commit -m "Deploy AKASHA GeoChat ZeroGPU Space"
 git push
 ~~~
 
-Repeat with agent/ for the Qwen controller and models/TeoChat/ for TEOChat. On Windows PowerShell, use Copy-Item instead of cp.
+Preserve the \`geochat/\` package directory.
 
-Alternatively, upload a directory with the Hub Python API:
+### TEOChat
 
-~~~python
-import os
-from huggingface_hub import HfApi
+Create and clone \`YOUR_USERNAME/akasha-teochat\`, then copy the contents of \`AKASHA/models/TeoChat/\` into the Space root. Preserve \`app.py\`, \`teochat_engine.py\`, \`response_adapter.py\`, \`service_contract.py\`, \`videollava/\`, and the other required model files.
 
-api = HfApi(token=os.environ["HF_TOKEN"])
-api.upload_folder(
-    repo_id="YOUR_USERNAME/akasha-geochat",
-    repo_type="space",
-    folder_path="./models/geochat",
-)
-~~~
+### Qwen controller
 
-## 5. Space metadata and Python dependencies
+Create and clone \`YOUR_USERNAME/akasha-qwen-controller\`, then copy the contents of \`AKASHA/agent/\` into the Space root. Preserve \`app.py\`, \`requirements.txt\`, and the complete \`qwen/controller/\` package.
 
-The first lines of each Space README.md contain YAML metadata. Hugging Face uses this to identify the SDK, Python version, Gradio version, and app entry point.
+On Windows PowerShell, use \`Copy-Item -Recurse\` instead of \`cp -r\`. Inspect \`git status\` before committing. Do not upload virtual environments, caches, model weights, or secret files.
 
-The repository already includes Space metadata in:
-- agent/README.md
-- models/geochat/README.md
-- models/TeoChat/README.md
+## 6. Space metadata, dependencies, and model weights
 
-Keep app.py at the Space repository root and ensure app_file points to it. Preserve the model's Python package directories.
+The first lines of each Space \`README.md\` contain YAML metadata. Keep the existing metadata files as a starting point:
+- Controller: \`agent/README.md\`
+- GeoChat: \`models/geochat/README.md\`
+- TEOChat: \`models/TeoChat/README.md\`
 
-Install the matching requirements.txt. Do not install the root project's machine-specific pip freeze file.
+Ensure \`sdk: gradio\`, \`app_file: app.py\`, Python version, and Gradio version are compatible with ZeroGPU. Keep \`app.py\` at the Space repository root.
 
-The Space runtime supplies Gradio and the spaces package in supported Gradio environments. The model requirements file supplies model-specific libraries. If a build log reports a missing package, add a compatible pinned dependency to that Space's requirements file.
+Install each directory's own \`requirements.txt\`. Do not install the root project's machine-specific pip freeze. Pin a tested PyTorch/torchvision pair from the current ZeroGPU supported list. TEOChat currently pins torch 2.8.0 and torchvision 0.23.0; verify that pair against the live compatibility page before deployment.
 
-### PyTorch and CUDA
+The Space source upload does not include upstream model weights. The code downloads them from their Hugging Face repositories:
+- Confirm the Space owner's account has access to the model.
+- Accept gated-model terms while signed in.
+- Add \`HF_TOKEN\` as a Space Secret only if authenticated downloads are required.
+- Do not commit large checkpoint files to Git.
+- A Space restart may trigger another model download unless a supported persistent storage/cache strategy is used.
 
-The PyTorch wheel must match the selected CUDA runtime and GPU environment. Do not copy a local CUDA wheel from an unrelated machine. Pin a tested torch/torchvision pair for reproducible builds. TEOChat currently pins torch 2.8.0 and torchvision 0.23.0; keep that pair unless a replacement is tested.
+## 7. AKASHA-specific ZeroGPU changes
 
-### Model weights
+The repository has Gradio entry points, but **the current versions are not all ZeroGPU-ready without review/adaptation**. Do not deploy and assume the presence of \`@spaces.GPU\` alone is sufficient.
 
-Uploading Space source does not upload the upstream model weights. The inference code downloads weights from their model repositories at runtime.
+### 7.1 Qwen controller
 
-- Confirm the Space owner's account can access the upstream model.
-- Accept gated model terms before attempting downloads.
-- Add a Hugging Face token as a Space Secret if the model download requires authentication.
-- Do not commit large checkpoint files to the Space Git repository unless the license and storage design explicitly permit it.
-- The default Space disk is not persistent across restarts. Use supported persistent storage or a model cache strategy if repeated downloads are too costly.
+Files: \`agent/app.py\`, \`agent/qwen/controller/model.py\`.
 
-## 6. Hardware choices
+The controller constructs \`QwenEngine()\` at module import, which is the correct loading phase. It loads Qwen2.5-7B-Instruct using 4-bit bitsandbytes quantization.
 
-### CPU Basic
+Before deployment:
+1. Confirm the installed bitsandbytes, Transformers, and Accelerate versions are supported by the current ZeroGPU environment.
+2. The current model loader uses \`device_map={"": 0}\`. Replace numeric device placement with the logical CUDA mapping supported by the ZeroGPU-aware bitsandbytes path (current guidance documents \`device_map="cuda"\` for this case).
+3. Test the actual Space build and a real inference request. The device-map change alone does not guarantee compatibility.
+4. Keep \`@spaces.GPU\` on the exact \`analyze()\` function passed to \`gr.Interface\`.
+5. Measure the full controller orchestration time. Its current handler does not set a duration explicitly, so the default 60-second reservation applies.
 
-Use CPU Basic for building, dependency checks, and lightweight UI testing. It is not a practical inference target for Qwen2.5-7B or these vision-language models.
+### 7.2 GeoChat
 
-### ZeroGPU
+Files: \`models/geochat/app.py\` and \`models/geochat/geochat/inference/\`.
 
-ZeroGPU allocates a shared GPU while a decorated function runs. It has quota and runtime constraints; it is not a permanently attached GPU.
+GeoChat constructs \`GeoChatEngine()\` at module import, which follows the recommended loading phase. Its inference function is decorated with \`@spaces.GPU(duration=60)\`.
 
-- TEOChat loads its engine lazily inside the function decorated with spaces.GPU, which matches the intended ZeroGPU lifecycle.
-- Qwen and GeoChat currently construct their model engines at module startup, before the decorated inference function runs. Do not assume these versions will work unchanged on ZeroGPU. Use a dedicated GPU Space or refactor and test model loading for ZeroGPU first.
-- Check model VRAM, peak activation/KV-cache memory, image size, load time, and function duration against the allocation and quota.
+Before deployment:
+1. Inspect the model loader and ensure placement uses logical \`"cuda"\`, not a numeric CUDA index.
+2. Check custom CUDA initialization and quantization code for ZeroGPU compatibility.
+3. Pin supported PyTorch, Transformers, and bitsandbytes versions.
+4. Build the actual ZeroGPU Space and test representative image requests. Check logs for device placement and memory errors.
 
-### Dedicated GPU
+The current app accepts an image, prompt, max_new_tokens, and optional SAR VH image. The controller adapter currently sends image, prompt, and max_new_tokens only; it does not pass the optional SAR VH input.
 
-For an always-available inference endpoint, choose a dedicated GPU tier with enough VRAM for weights, quantization overhead, CUDA context, image encoders, activations, and generation cache. A 7B model's 4-bit weight size alone is not a sufficient sizing estimate.
+### 7.3 TEOChat
 
-Hardware options and prices change. Review https://huggingface.co/pricing#spaces and stop or downgrade unused hardware.
+Files: \`models/TeoChat/app.py\`, \`models/TeoChat/teochat_engine.py\`, and \`models/TeoChat/videollava/\`.
 
-## 7. Configure Space secrets and variables
+The current TEOChat app uses an \`@lru_cache\` factory that constructs the model inside the decorated request path. **Change this before ZeroGPU deployment.** Lazy loading inside \`@spaces.GPU\` is not the recommended ZeroGPU model lifecycle.
 
-Open Space → Settings → Variables and secrets.
+Refactor the Space app so that:
+1. \`spaces\` is imported before model initialization.
+2. The tokenizer, model, and processor are initialized at module scope.
+3. The loader places the model on logical \`"cuda"\` during startup using a ZeroGPU-compatible loading path.
+4. The function registered with Gradio is decorated with \`@spaces.GPU(duration=...)\`.
+5. The decorated function performs inference using the already-loaded model and does not download or reconstruct it per request.
+
+Inspect the internals of the existing \`load_model()\` implementation. If it uses integer device IDs or unsupported CUDA initialization, adapt that loader rather than simply moving the \`get_engine()\` call to the top of the file. Preserve the upstream processor and inference behaviour.
+
+The current TEOChat handler declares a 120-second duration. Measure actual inference and quota behaviour, then set a realistic reservation. The requested duration consumes quota, not merely the actual time used.
+
+## 8. Configure secrets and variables
+
+Open each Space → **Settings → Variables and secrets**.
 
 Use **Secrets** for credentials:
-- HF_TOKEN: token used by the controller to call private specialist Spaces and, if required, download gated model weights.
+- \`HF_TOKEN\`: only when the app needs authenticated model downloads or calls private Spaces.
 
 Use **Variables** for non-sensitive settings:
-- QWEN_MODEL_ID
-- GEOCHAT_SPACE
-- TEOCHAT_SPACE
-- M2CD_SPACE
-- GEOCHAT_API_NAME
-- TEOCHAT_API_NAME
-- M2CD_API_NAME
-- MAX_CONTROLLER_STEPS
-- REQUEST_TIMEOUT_SECONDS
+- \`QWEN_MODEL_ID\`
+- \`GEOCHAT_SPACE\`
+- \`TEOCHAT_SPACE\`
+- \`GEOCHAT_API_NAME\`
+- \`TEOCHAT_API_NAME\`
+- \`MAX_CONTROLLER_STEPS\`
+- \`REQUEST_TIMEOUT_SECONDS\`
 
-Secrets are injected into the Space process as environment variables. Normal variables are not secret and may be visible to people who can inspect the Space configuration. Never put tokens in normal variables.
-
-For the Qwen controller Space, configure:
+For the Qwen controller Space:
 
 ~~~text
 HF_TOKEN = your Hugging Face token
 GEOCHAT_SPACE = YOUR_USERNAME/akasha-geochat
 TEOCHAT_SPACE = YOUR_USERNAME/akasha-teochat
-M2CD_SPACE = YOUR_USERNAME/akasha-m2cd
 GEOCHAT_API_NAME = /geochat
 TEOCHAT_API_NAME = /teochat
-M2CD_API_NAME = /m2cd
 QWEN_MODEL_ID = Qwen/Qwen2.5-7B-Instruct
 MAX_CONTROLLER_STEPS = 8
 REQUEST_TIMEOUT_SECONDS = 180
 ~~~
 
-M²CD values are placeholders until its standalone Gradio app exists. The token must have access to each private specialist Space. The backend separately needs a token to call the Qwen controller.
+The token must be able to access each private specialist Space and any gated model repository the app downloads from. If all models and Spaces are public, do not add an unnecessary token.
 
-Changing secrets, variables, or hardware can restart a Space. Wait for the build and startup to finish before testing.
+The FastAPI backend separately needs a server-side token to call a private controller Space. Store it in AWS Secrets Manager/Parameter Store in production or an ignored local \`.env\` file during development. Never expose it through a \`VITE_\` variable.
 
-## 8. Deploy the individual models
+## 9. Set GPU durations
 
-### 8.1 Qwen controller
+The \`@spaces.GPU\` decorator reserves GPU time. Its default is 60 seconds.
 
-- Source: agent/
-- Entry point: agent/app.py
-- Model: Qwen/Qwen2.5-7B-Instruct
-- API name: /analyze
-- Python: 3.12
+Measure representative and worst-case requests. Log elapsed time without logging secrets, signed URLs, or user image contents. Set the duration close to the measured upper bound.
 
-Steps:
+~~~python
+@spaces.GPU(duration=90)
+def analyze(image, prompt):
+    # Model is already loaded at module scope.
+    return model_inference(image, prompt)
+~~~
 
-1. Create a Gradio Space named akasha-qwen-controller.
-2. Copy the contents of agent/ into the Space root, preserving qwen/controller/.
-3. Install agent/requirements.txt and required Space runtime dependencies.
-4. Add HF_TOKEN as a Space Secret and specialist IDs/API names as Variables.
-5. Select a dedicated GPU for the current code.
-6. Push the source and inspect build/runtime logs.
-7. Test /analyze with an image and a short prompt using the Space's API panel.
+Do not set 180 seconds merely as a safety blanket. A request may fail if the user's remaining quota is less than the declared reservation, even when the real inference would finish sooner. For variable-duration workloads, ZeroGPU supports a duration callable that receives the function inputs and returns the reservation.
 
-The current app constructs QwenEngine during module import. QwenEngine requires CUDA and loads Qwen in 4-bit using bitsandbytes. The @spaces.GPU decorator on analyze() does not defer that startup model load, so it does not by itself make this entry point ZeroGPU-compatible.
+## 10. Test each Space
 
-### 8.2 GeoChat
+For each Space:
 
-- Source: models/geochat/
-- Entry point: models/geochat/app.py
-- API name: /geochat
-- Python and Gradio versions: use the values in models/geochat/README.md.
+1. Wait for the build and app startup to finish.
+2. Run a representative sample through the Space UI.
+3. Confirm the request obtains a ZeroGPU allocation.
+4. Inspect runtime logs for missing dependencies, gated-model errors, CUDA placement failures, out-of-memory errors, and duration failures.
+5. Open **Use via API** and inspect the generated API documentation.
+6. Test the API with the exact input names, types, and file formats the controller sends.
+7. Test again after a restart to observe model download and startup behaviour.
 
-Steps:
+Use each deployed Space's generated API documentation as the source of truth. Gradio API routes and payload formats vary by version.
 
-1. Create a Gradio Space named akasha-geochat.
-2. Copy the entire contents of models/geochat/ into the Space root, including geochat/.
-3. Install its requirements.txt and ensure torch/torchvision match the CUDA runtime.
-4. Select a dedicated GPU for the current code.
-5. Push the files and wait for the build.
-6. Test /geochat with a PNG/JPEG and a supported TIFF/GeoTIFF.
+## 11. Connect the Spaces
 
-The current app constructs GeoChatEngine at module startup, so do not assume ZeroGPU compatibility without refactoring and testing the load lifecycle.
-
-Current Gradio inputs:
-- image: required image filepath.
-- prompt: required question.
-- max_new_tokens: integer from 1 to 512.
-- sar_vh: optional second SAR VH filepath paired with VV in the first input.
-
-The controller adapter currently sends image, prompt, and max_new_tokens, but does not send sar_vh. Controller-driven VV/VH input therefore requires an adapter update. The standalone Space UI can still accept the second SAR file.
-
-Review the GPL-3.0 metadata and upstream GeoChat model/code licenses before redistribution or hosting.
-
-### 8.3 TEOChat
-
-- Source: models/TeoChat/
-- Entry point: models/TeoChat/app.py
-- Model: jirvin16/TEOChat
-- API name: /teochat
-- Python: 3.10
-- Gradio: 5.49.1
-
-Steps:
-
-1. Create a Gradio Space named akasha-teochat.
-2. Copy the entire models/TeoChat/ directory into the Space root, including videollava/, teochat_engine.py, response_adapter.py, and service_contract.py.
-3. Install its requirements.txt. Preserve the pinned torch/torchvision pair unless a replacement is tested.
-4. Configure ZeroGPU if available and suitable. The current app creates the engine lazily inside its spaces.GPU-decorated inference function. If ZeroGPU is unavailable or the model exceeds its allocation, use a compatible dedicated GPU.
-5. Push the files and wait for the build.
-6. Test /teochat with two optical images from the same region in chronological order.
-
-Current Gradio inputs:
-- image_t1: first optical image.
-- image_t2: second optical image.
-- prompt: natural-language instruction.
-- max_new_tokens: hidden numeric input, default 256.
-
-The controller adapter sends the two images and prompt, so the hidden generation setting uses its default. The app returns normalized JSON evidence.
-
-### 8.4 M²CD: standalone app still required
-
-The repository contains a controller-side M²CD adapter, but does not currently contain models/m2cd/app.py or a populated dependency lockfile. This model cannot yet be deployed as an independent Space from this repository.
-
-To complete it:
-
-1. Add the licensed upstream M²CD inference code and checkpoint-loading implementation.
-2. Create models/m2cd/app.py with a Gradio function accepting two file inputs named image_t1 and image_t2.
-3. Define the structured output schema the controller consumes, including change masks/regions and relevant metadata.
-4. Add a pinned requirements.txt compatible with the selected Python, PyTorch, CUDA, and GPU.
-5. Add Space README metadata: sdk: gradio, app_file: app.py, Python version, Gradio version, and the correct upstream license.
-6. Test representative optical/SAR pairs independently.
-7. Confirm the API route is /m2cd and only then configure M2CD_SPACE and M2CD_API_NAME on the controller.
-
-Do not advertise M²CD as independently hosted until this wrapper and its tests exist.
-
-## 9. Test each Space before integration
-
-For every Space:
-
-1. Wait until its status is Running.
-2. Run one example through the web UI.
-3. Open the Space's Use via API panel and confirm the actual function name, input order, types, and output schema.
-4. Test the same image formats and input types that the controller sends.
-5. Inspect build/runtime logs for missing dependencies, gated-model errors, CUDA out-of-memory, and model load failures.
-6. If the Space is private, test an authenticated API call using the token that will be configured on the controller.
-
-Gradio's HTTP API details vary by Gradio version. Use the generated API documentation for the deployed Space as the source of truth. Do not copy an API URL from an unrelated Gradio version.
-
-## 10. Connect specialist Spaces to the controller
-
-Configure the Qwen controller Space Variables:
+Configure these variables in the Qwen controller Space:
 
 ~~~env
 GEOCHAT_SPACE=YOUR_USERNAME/akasha-geochat
 TEOCHAT_SPACE=YOUR_USERNAME/akasha-teochat
-M2CD_SPACE=YOUR_USERNAME/akasha-m2cd
 GEOCHAT_API_NAME=/geochat
 TEOCHAT_API_NAME=/teochat
-M2CD_API_NAME=/m2cd
 ~~~
 
-The controller's agent/qwen/controller/services.py currently sends:
+The current controller adapters expect:
 
-| Adapter | Input keys |
+| Specialist | Input keys |
 |---|---|
-| GeoChat | image, prompt, max_new_tokens |
-| TEOChat | image_t1, image_t2, prompt |
-| M²CD | image_t1, image_t2 |
+| GeoChat | \`image\`, \`prompt\`, \`max_new_tokens\` |
+| TEOChat | \`image_t1\`, \`image_t2\`, \`prompt\` |
 
-Keep the Space function signatures and return schemas aligned with these adapters. If you change a Gradio signature, update the adapter and run an integration test.
+Keep the Gradio function signatures and output schemas aligned with the adapters. If a signature changes, update the adapter and run an integration test.
 
-## 11. Connect the controller to FastAPI
-
-The backend calls the controller Space, not each specialist directly. Configure the backend environment:
+The backend calls the Qwen controller Space. Configure its environment:
 
 ~~~env
 QWEN_SPACE=YOUR_USERNAME/akasha-qwen-controller
@@ -344,37 +303,42 @@ QWEN_API_NAME=/analyze
 HF_TOKEN=your_hugging_face_token
 ~~~
 
-Store HF_TOKEN in AWS Secrets Manager/Parameter Store for ECS. For local development, use an ignored backend .env file. Never expose the token with a VITE_ prefix.
+Keep the token server-side. The backend should send short-lived image URLs, not long-lived public object URLs.
 
-Test the full path in this order:
+Test the full path: Cognito sign-in → presigned S3 upload → \`POST /api/analyze\` → Qwen controller → GeoChat/TEOChat → response to frontend.
 
-1. Cognito sign-in.
-2. Request a presigned S3 upload URL.
-3. Upload an image to the authenticated user's S3 prefix.
-4. Call POST /api/analyze.
-5. Confirm the backend sends the temporary image reference to the controller.
-6. Confirm the controller calls the selected specialist.
-7. Confirm the final response reaches the frontend.
+## 12. Troubleshooting
 
-## 12. Security and operations checklist
+| Symptom | Likely cause |
+|---|---|
+| ZeroGPU option missing | Account/plan eligibility or wrong Space SDK |
+| Startup fails during model load | Unsupported CUDA initialization, device index, dependency, or model loader |
+| GPU function not detected | The Gradio event is bound to a function without \`@spaces.GPU\` |
+| Quota exceeded before inference | Declared duration exceeds remaining quota |
+| Slow first request | Model is being loaded lazily inside the decorated function |
+| CUDA out of memory | Model, image resolution, generation cache, or batch exceeds allocation |
+| Gated model download fails | Space owner/token lacks access or terms were not accepted |
+| Controller cannot call specialist | Wrong Space ID, private Space token, API route, or input contract |
+| Request times out | GPU queue, cold start, too-small duration, or controller timeout |
 
-- [ ] Model and code licenses reviewed.
-- [ ] Each Space has the correct Python/Gradio metadata.
-- [ ] Dependencies are pinned and the build succeeds.
-- [ ] GPU hardware has enough VRAM for peak inference, not just model weights.
-- [ ] Tokens and gated-repository credentials are Space Secrets.
-- [ ] No secrets or signed S3 URLs appear in logs.
-- [ ] Private Spaces are accessible to the controller token.
-- [ ] Each Gradio API is tested using its generated API documentation.
-- [ ] Controller adapters match the actual Space inputs and outputs.
-- [ ] Cold-start and sleep behaviour is understood.
-- [ ] Usage quotas, GPU charges, and model cache storage are monitored.
-- [ ] M²CD is not enabled until its Gradio app and tests exist.
+## 13. Deployment checklist
 
-## 13. Official Hugging Face references
+- [ ] Gradio SDK and ZeroGPU hardware selected.
+- [ ] Python, PyTorch, torchvision, Transformers, and CUDA dependencies are compatible.
+- [ ] Model is loaded at module scope and placed on logical \`"cuda"\`.
+- [ ] No lazy model construction occurs inside the decorated request.
+- [ ] The Gradio event handler itself has \`@spaces.GPU\`.
+- [ ] GPU duration is measured and set realistically.
+- [ ] Credentials are stored as Space Secrets, not in source.
+- [ ] Upstream model access and licenses have been checked.
+- [ ] Each Space passes UI and API tests.
+- [ ] Controller adapters match the deployed Gradio API contracts.
+- [ ] Quota, queueing, and cold-start behaviour are understood.
 
-- Spaces overview: https://huggingface.co/docs/hub/spaces-overview
-- Gradio Space configuration: https://huggingface.co/docs/hub/spaces-config-reference
-- Manage Spaces with the Hub CLI/API: https://huggingface.co/docs/huggingface_hub/guides/manage-spaces
-- Spaces pricing: https://huggingface.co/pricing#spaces
-- ZeroGPU documentation: https://huggingface.co/docs/hub/zero-gpu
+## 14. Official references
+
+- [ZeroGPU documentation](https://huggingface.co/docs/hub/spaces-zerogpu)
+- [Spaces overview](https://huggingface.co/docs/hub/spaces-overview)
+- [Spaces configuration reference](https://huggingface.co/docs/hub/spaces-config-reference)
+- [Manage Spaces with the Hub CLI/API](https://huggingface.co/docs/huggingface_hub/guides/manage-spaces)
+- [Hugging Face pricing](https://huggingface.co/pricing)
