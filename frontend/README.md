@@ -1,16 +1,34 @@
-# React + Vite
+# AKASHA Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + Vite client for the AKASHA remote-sensing analysis platform.
 
-Currently, two official plugins are available:
+## Development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+~~~bash
+npm ci
+cp .env.example .env
+npm run dev
+~~~
 
-## React Compiler
+The Vite server runs on port 5173 and proxies /api requests to the FastAPI backend at http://127.0.0.1:8000.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Environment
 
-## Expanding the Oxlint configuration
+Configure these values in .env:
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and Oxlint's TypeScript related rules in your project.
+- VITE_API_BASE_URL: FastAPI base URL. Leave empty for the local Vite proxy.
+- VITE_COGNITO_USER_POOL_ID: Cognito User Pool ID.
+- VITE_COGNITO_CLIENT_ID: Cognito app client ID.
+- VITE_COGNITO_DOMAIN: Cognito hosted UI domain.
+- VITE_COGNITO_REDIRECT_URLS: comma-separated callback/sign-out URLs.
+
+Only public client configuration belongs in Vite variables. Never put AWS credentials, Hugging Face tokens, or model-provider secrets in the frontend.
+
+## Build
+
+~~~bash
+npm run build
+npm run preview
+~~~
+
+The production bundle is written to dist/. For deployment, see ../docs/HOSTING.md.
