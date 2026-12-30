@@ -62,3 +62,23 @@ python app.py
 ~~~
 
 The Space metadata selects Gradio and Python 3.12. Install the Gradio and Spaces runtime dependencies required by app.py, plus the model/runtime dependencies in requirements.txt. Select compatible GPU hardware for Qwen generation. Hardware availability and pricing depend on your hosting provider and plan.
+
+
+## Deploy this controller as a Hugging Face Space
+
+The Space repository root must contain this directory's contents, not the parent AKASHA repository:
+
+~~~text
+Space root/
+├── README.md
+├── app.py
+├── requirements.txt
+└── qwen/
+    └── controller/
+~~~
+
+Create a Gradio Space using Python 3.12, copy this folder's contents into its root, and push the files. Add HF_TOKEN as a Space Secret. Add the specialist Space IDs and API names as Variables. The token must be able to access private specialist Spaces and any gated model repository the controller loads.
+
+**Hardware:** the current app.py constructs QwenEngine during module import. The engine requires CUDA and loads Qwen2.5-7B-Instruct in 4-bit. Use a dedicated GPU Space for the current code. The @spaces.GPU decorator on analyze() does not defer the startup model load and does not by itself make this entry point ZeroGPU-compatible.
+
+Test the /analyze endpoint using the Space's generated API documentation. For the complete setup, see [../docs/HUGGINGFACE_SPACES.md](../docs/HUGGINGFACE_SPACES.md).
