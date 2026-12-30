@@ -186,6 +186,8 @@ The analysis endpoint accepts one to four physical image inputs. The API validat
 
 ## Hosting and deployment
 
+**Model deployment status:** the repository includes runnable Gradio entry points for the Qwen controller, GeoChat, and TEOChat. The M²CD controller adapter is present, but a standalone M²CD Space entry point still needs to be added before that specialist can be independently deployed.
+
 The production architecture uses:
 
 - **Frontend:** AWS Amplify Hosting
